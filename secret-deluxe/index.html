@@ -76,6 +76,13 @@ header{display:flex;align-items:center;gap:10px;padding:calc(env(safe-area-inset
 
 #toast{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 56px);transform:translateX(-50%);background:#000d;border:1px solid var(--line);padding:8px 14px;border-radius:999px;font-size:14px;z-index:20;max-width:90%;opacity:0;pointer-events:none;transition:opacity .2s;text-align:center}
 #toast.show{opacity:1}
+.src{display:inline-block;font-size:10px;font-weight:800;line-height:1;padding:3px 4px;border-radius:4px;margin-right:5px;vertical-align:middle;background:#d62828;color:#fff;letter-spacing:.3px}
+.tb{display:inline-block;font-size:10px;font-weight:700;line-height:1;padding:3px 4px;border-radius:4px;margin-right:4px;vertical-align:middle;background:#3a3a44;color:#efeff1}
+.tb.mod{background:#00a35a}.tb.own{background:#b8860b}.tb.mem{background:#2a7a2a}
+.msg.super{background:#3a1d2a;border-left-color:#ff4d6d}
+.yt-sec{display:flex;flex-direction:column;gap:8px;padding-top:10px;border-top:1px solid var(--line)}
+.yt-sec .row{display:flex;gap:8px;flex-wrap:wrap}
+button:disabled{opacity:.5}
 </style>
 </head>
 <body>
@@ -93,7 +100,8 @@ header{display:flex;align-items:center;gap:10px;padding:calc(env(safe-area-inset
 
 <div id="app" hidden>
   <header>
-    <span class="dot" id="dot"></span>
+    <span class="dot" id="dot" title="Twitch"></span>
+    <span class="dot" id="ytdot" title="YouTube chat" hidden></span>
     <span id="chan">#</span>
     <span id="emoteInfo"></span>
     <button id="gear" aria-label="Settings">&#9881;</button>
@@ -135,6 +143,14 @@ header{display:flex;align-items:center;gap:10px;padding:calc(env(safe-area-inset
     <label>Emote size
       <input id="es" type="range" min="20" max="64" step="2">
     </label>
+    <div class="yt-sec">
+      <div class="muted">YouTube chat</div>
+      <div id="ytState" class="muted"></div>
+      <div class="row">
+        <button id="ytConnect">Connect YouTube</button>
+        <button id="ytDisconnect" class="danger" hidden>Disconnect</button>
+      </div>
+    </div>
     <div class="row">
       <button id="reload">Reload 7TV emotes</button>
       <button id="logout" class="danger">Log out</button>
@@ -153,6 +169,12 @@ header{display:flex;align-items:center;gap:10px;padding:calc(env(safe-area-inset
 const CLIENT_ID = '9tyaysoy3kgs4hvoaxvoywpp7n68yx';
 const REDIRECT_URI = 'https://llasrr.github.io/secret-deluxe/';
 const DEFAULT_CHANNEL = 'llasrr';
+// YouTube chat (optional). Paste your Google OAuth "Web application" client ID between the quotes.
+const YT_CLIENT_ID = '';
+const YT_SCOPE = 'https://www.googleapis.com/auth/youtube.force-ssl';
+// Each chat poll costs 5 YouTube quota units and the free daily quota is 10,000,
+// so don't poll faster than this.
+const YT_MIN_POLL = 10000;
 const SCOPES = [
   'chat:read', 'chat:edit',
   'moderator:manage:banned_users',
@@ -271,6 +293,7 @@ async function boot() {
   $('app').hidden = false;
   $('whoami').textContent = 'Signed in as ' + S.login;
   join(ls.get('channel') || DEFAULT_CHANNEL);
+  ytInit();
   setInterval(async () => {
     try { if (S.token && !(await validate(S.token))) logout('Session expired. Log in again.'); } catch (e) {}
   }, 3600 * 1000);
@@ -301,8 +324,8 @@ async function helix(path, opts) {
   }
   return data;
 }
-async function act(okMsg, fn) {
-  try { await S.chanReady; await fn(); toast(okMsg); }
+async function act(okMsg, fn, skipChan) {
+  try { if (!skipChan) await S.chanReady; await fn(); toast(okMsg); }
   catch (e) { toast('⚠ ' + e.message); }
 }
 const modQ = extra => Object.assign({ broadcaster_id: S.channelId, moderator_id: S.userId }, extra || {});
@@ -663,7 +686,7 @@ function select(el) {
   el.classList.add('sel');
   const uid = el.dataset.uid, id = el.dataset.id, name = el.dataset.name;
   const self = el.dataset.login === S.login;
-  $('who').textContent = name;
+  $('who').textContent = name + (el.dataset.src === 'yt' ? ' \u00b7 YouTube' : '');
   const acts = $('acts');
   acts.textContent = '';
   const add = (label, cls, fn) => {
@@ -673,15 +696,298 @@ function select(el) {
     b.onclick = fn;
     acts.appendChild(b);
   };
-  if (id) add('Delete', '', () => act('Message deleted', () => deleteMsg(id)));
-  if (uid && !self) {
+  const yt = el.dataset.src === 'yt';
+  const prot = yt && el.dataset.prot === '1';
+  const run = (m, f) => act(m, f, yt);
+  const del = yt ? ytDeleteMsg : deleteMsg;
+  const tout = yt ? ytTimeout : timeoutUser;
+  const ban = yt ? ytBan : banUser;
+  const unban = yt ? ytUnban : unbanUser;
+  if (id) add('Delete', '', () => run('Message deleted', () => del(id)));
+  if (uid && !self && !prot) {
     [['1m', 60], ['10m', 600], ['1h', 3600], ['1d', 86400]].forEach(p =>
-      add(p[0], '', () => act(name + ' timed out ' + p[0], () => timeoutUser(uid, p[1]))));
-    add('Ban', 'danger', () => { if (confirm('Ban ' + name + '?')) act(name + ' banned', () => banUser(uid)); });
-    add('Unban', '', () => act(name + ' unbanned', () => unbanUser(uid)));
+      add(p[0], '', () => run(name + ' timed out ' + p[0], () => tout(uid, p[1]))));
+    add('Ban', 'danger', () => { if (confirm('Ban ' + name + '?')) run(name + ' banned', () => ban(uid)); });
+    add('Unban', '', () => run(name + ' unbanned', () => unban(uid)));
   }
   $('sheet').hidden = false;
   if (S.atBottom) chat.scrollTop = chat.scrollHeight;
+}
+
+// ---------- YouTube chat ----------
+const Y = { token: null, exp: 0, tc: null, gsi: null, chatId: null, page: null, timer: null, gen: 0,
+            first: true, busy: false, waitTap: false, seen: new Set(), bans: new Map() };
+
+function ytState(text, cls) {
+  $('ytState').textContent = text;
+  const d = $('ytdot');
+  d.hidden = !cls;
+  if (cls) d.className = 'dot ' + cls;
+  $('ytConnect').textContent = Y.token ? 'Reconnect YouTube' : 'Connect YouTube';
+  $('ytDisconnect').hidden = !Y.token;
+}
+function ytLoadGsi() {
+  if (Y.gsi) return Y.gsi;
+  Y.gsi = new Promise((res, rej) => {
+    if (window.google && google.accounts && google.accounts.oauth2) return res();
+    const s = document.createElement('script');
+    s.src = 'https://accounts.google.com/gsi/client';
+    s.async = true;
+    s.onload = () => res();
+    s.onerror = () => { Y.gsi = null; rej(new Error('Could not load Google sign-in')); };
+    document.head.appendChild(s);
+  });
+  return Y.gsi;
+}
+async function ytConnect() {
+  if (!YT_CLIENT_ID) { toast('YouTube is not set up yet'); return; }
+  if (Y.busy) return;
+  Y.busy = true;
+  setTimeout(() => { Y.busy = false; }, 15000);
+  try { await ytLoadGsi(); } catch (e) { Y.busy = false; toast('\u26a0 ' + e.message); return; }
+  if (!Y.tc) {
+    Y.tc = google.accounts.oauth2.initTokenClient({
+      client_id: YT_CLIENT_ID,
+      scope: YT_SCOPE,
+      callback: r => {
+        Y.busy = false;
+        if (r.error) { toast('\u26a0 YouTube: ' + (r.error_description || r.error)); return; }
+        Y.token = r.access_token;
+        Y.exp = Date.now() + Math.max(60, (+r.expires_in || 3600) - 120) * 1000;
+        ls.set('yt_token', Y.token);
+        ls.set('yt_exp', String(Y.exp));
+        ytStart();
+      },
+      error_callback: e => {
+        Y.busy = false;
+        toast('\u26a0 YouTube: ' + String((e && e.type) || 'sign-in failed').replace(/_/g, ' '));
+      }
+    });
+  }
+  Y.tc.requestAccessToken({ prompt: '' });
+}
+function ytDisconnect() {
+  Y.gen++;
+  clearTimeout(Y.timer);
+  try { if (Y.token && window.google && google.accounts) google.accounts.oauth2.revoke(Y.token, () => {}); } catch (e) {}
+  Y.token = null; Y.chatId = null; Y.page = null;
+  ls.del('yt_token'); ls.del('yt_exp');
+  ytState('Not connected');
+  sys('YouTube disconnected');
+}
+// Google tokens last an hour. Renewing needs a tap (browsers block popups without one),
+// so wait for the next tap anywhere in the app.
+function ytNeedAuth() {
+  Y.gen++;
+  clearTimeout(Y.timer);
+  Y.token = null; Y.chatId = null;
+  ls.del('yt_token'); ls.del('yt_exp');
+  ytState('YouTube session expired. Tap anywhere to renew.', 'wait');
+  if (Y.waitTap) return;
+  Y.waitTap = true;
+  document.addEventListener('pointerdown', () => { Y.waitTap = false; ytConnect(); }, { once: true });
+}
+function ytFatal(e) {
+  if (e.handled) return true;
+  const stop = msg => { Y.gen++; clearTimeout(Y.timer); ytState(msg, 'wait'); return true; };
+  const r = e.reason || '';
+  if (/quota|dailyLimit/i.test(r)) return stop('YouTube daily quota used up. It resets at midnight Pacific time.');
+  if (/insufficient/i.test(r)) return stop('YouTube needs more permission. Disconnect, connect again and allow everything.');
+  if (/accessNotConfigured/i.test(r)) return stop('Turn on "YouTube Data API v3" in your Google Cloud project.');
+  return false;
+}
+async function ytApi(path, opts) {
+  opts = opts || {};
+  const url = new URL('https://www.googleapis.com/youtube/v3' + path);
+  for (const k in (opts.query || {})) url.searchParams.set(k, opts.query[k]);
+  const headers = { Authorization: 'Bearer ' + Y.token };
+  if (opts.body) headers['Content-Type'] = 'application/json';
+  const r = await fetch(url.toString(), {
+    method: opts.method || 'GET', headers,
+    body: opts.body ? JSON.stringify(opts.body) : undefined
+  });
+  const txt = await r.text();
+  let data = null;
+  try { data = txt ? JSON.parse(txt) : null; } catch (e) {}
+  if (!r.ok) {
+    const er = data && data.error;
+    const err = new Error((er && er.message) || ('HTTP ' + r.status));
+    err.status = r.status;
+    err.reason = (er && er.errors && er.errors[0] && er.errors[0].reason) || '';
+    if (r.status === 401) { ytNeedAuth(); err.handled = true; }
+    throw err;
+  }
+  return data;
+}
+function ytStart() {
+  Y.gen++;
+  clearTimeout(Y.timer);
+  Y.chatId = null; Y.page = null; Y.first = true;
+  ytState('Looking for your live YouTube stream\u2026', 'wait');
+  ytFind(Y.gen);
+}
+async function ytFind(gen) {
+  if (gen !== Y.gen) return;
+  if (Date.now() > Y.exp) { ytNeedAuth(); return; }
+  try {
+    const d = await ytApi('/liveBroadcasts', { query: { part: 'snippet', broadcastStatus: 'active', broadcastType: 'all', maxResults: 5 } });
+    if (gen !== Y.gen) return;
+    const b = ((d && d.items) || []).find(x => x.snippet && x.snippet.liveChatId);
+    if (b) {
+      Y.chatId = b.snippet.liveChatId; Y.page = null; Y.first = true;
+      sys('YouTube chat connected' + (b.snippet.title ? ': ' + b.snippet.title : ''));
+      ytPoll(gen);
+      return;
+    }
+    ytState('Connected to YouTube. Waiting for a live stream\u2026', 'wait');
+  } catch (e) {
+    if (gen !== Y.gen) return;
+    if (ytFatal(e)) return;
+    ytState('YouTube: ' + e.message, 'wait');
+  }
+  Y.timer = setTimeout(() => ytFind(gen), 60000);
+}
+async function ytPoll(gen) {
+  if (gen !== Y.gen || !Y.chatId) return;
+  if (Date.now() > Y.exp) { ytNeedAuth(); return; }
+  let wait = YT_MIN_POLL;
+  try {
+    const q = { liveChatId: Y.chatId, part: 'snippet,authorDetails', maxResults: 200 };
+    if (Y.page) q.pageToken = Y.page;
+    const d = await ytApi('/liveChat/messages', { query: q });
+    if (gen !== Y.gen) return;
+    if (d.nextPageToken) Y.page = d.nextPageToken;
+    let items = d.items || [];
+    if (Y.first) { items = items.slice(-15); Y.first = false; }
+    items.forEach(ytHandle);
+    wait = Math.max(YT_MIN_POLL, +d.pollingIntervalMillis || 0);
+    ytState('YouTube chat connected', 'ok');
+  } catch (e) {
+    if (gen !== Y.gen) return;
+    if (ytFatal(e)) return;
+    if (e.status === 403 || e.status === 404) {
+      sys('YouTube stream ended');
+      Y.chatId = null; Y.page = null;
+      ytState('Waiting for a live YouTube stream\u2026', 'wait');
+      Y.timer = setTimeout(() => ytFind(gen), 60000);
+      return;
+    }
+    ytState('YouTube: ' + e.message + ' (retrying)', 'wait');
+    wait = 30000;
+  }
+  Y.timer = setTimeout(() => ytPoll(gen), wait);
+}
+function addYt(it, text, cls, lead) {
+  const a = it.authorDetails || {};
+  const name = a.displayName || 'YouTube user';
+  const row = document.createElement('div');
+  row.className = 'msg' + (cls ? ' ' + cls : '');
+  row.dataset.src = 'yt';
+  row.dataset.id = it.id;
+  row.dataset.uid = a.channelId || '';
+  row.dataset.login = a.channelId || '';
+  row.dataset.name = name;
+  row.dataset.prot = a.isChatOwner ? '1' : '';
+  const tag = document.createElement('span');
+  tag.className = 'src';
+  tag.textContent = 'YT';
+  row.appendChild(tag);
+  const bd = (label, c) => {
+    const b = document.createElement('span');
+    b.className = 'tb ' + c;
+    b.textContent = label;
+    row.appendChild(b);
+  };
+  if (a.isChatOwner) bd('Owner', 'own');
+  if (a.isChatModerator) bd('Mod', 'mod');
+  if (a.isChatSponsor) bd('Member', 'mem');
+  const nm = document.createElement('span');
+  nm.className = 'name';
+  nm.style.color = fixColor('', name);
+  nm.textContent = name;
+  row.appendChild(nm);
+  row.appendChild(document.createTextNode(': '));
+  const body = document.createElement('span');
+  body.className = 'body';
+  if (lead) { const l = document.createElement('b'); l.textContent = lead; body.appendChild(l); }
+  body.appendChild(renderBody(text, null, false));
+  row.appendChild(body);
+  push(row);
+}
+function ytHandle(it) {
+  if (!it || !it.id || Y.seen.has(it.id)) return;
+  Y.seen.add(it.id);
+  if (Y.seen.size > 2000) Y.seen.delete(Y.seen.values().next().value);
+  const sn = it.snippet || {};
+  const a = it.authorDetails || {};
+  const who = a.displayName || 'Someone';
+  switch (sn.type) {
+    case 'textMessageEvent':
+      addYt(it, (sn.textMessageDetails && sn.textMessageDetails.messageText) || sn.displayMessage || '');
+      break;
+    case 'superChatEvent': {
+      const d = sn.superChatDetails || {};
+      addYt(it, d.userComment || '', 'super', (d.amountDisplayString || 'Super Chat') + (d.userComment ? ' \u00b7 ' : ''));
+      break;
+    }
+    case 'superStickerEvent': {
+      const d = sn.superStickerDetails || {};
+      sys('YouTube: ' + who + ' sent a Super Sticker ' + (d.amountDisplayString || ''));
+      break;
+    }
+    case 'newSponsorEvent':
+      sys('YouTube: ' + who + ' became a member');
+      break;
+    case 'memberMilestoneChatEvent': {
+      const d = sn.memberMilestoneChatDetails || {};
+      sys('YouTube: ' + who + ' has been a member for ' + (d.memberMonth || '?') + ' months' + (d.userComment ? ' \u2014 ' + d.userComment : ''));
+      break;
+    }
+    case 'messageDeletedEvent': {
+      const id = sn.messageDeletedDetails && sn.messageDeletedDetails.deletedMessageId;
+      if (id) markGone(el => el.dataset.src === 'yt' && el.dataset.id === id);
+      break;
+    }
+    case 'userBannedEvent': {
+      const d = sn.userBannedDetails || {};
+      const u = d.bannedUserDetails || {};
+      if (u.channelId) markGone(el => el.dataset.src === 'yt' && el.dataset.uid === u.channelId);
+      sys('YouTube: ' + (u.displayName || 'A user') + ' was ' +
+        (d.banType === 'temporary' ? 'timed out for ' + fmtDur(+d.banDurationSeconds || 0) : 'banned'));
+      break;
+    }
+    case 'chatEndedEvent':
+      sys('YouTube chat ended');
+      break;
+  }
+}
+// moderation (a ban or timeout costs 200 quota units, a delete 20)
+const ytDeleteMsg = id => ytApi('/liveChat/messages', { method: 'DELETE', query: { id } });
+async function ytBanCall(cid, secs) {
+  if (!Y.chatId) throw new Error('No active YouTube chat');
+  const snippet = { liveChatId: Y.chatId, type: secs ? 'temporary' : 'permanent', bannedUserDetails: { channelId: cid } };
+  if (secs) snippet.banDurationSeconds = secs;
+  const d = await ytApi('/liveChat/bans', { method: 'POST', query: { part: 'snippet' }, body: { snippet } });
+  if (d && d.id) Y.bans.set(cid, d.id);
+}
+const ytTimeout = (cid, secs) => ytBanCall(cid, secs);
+const ytBan = cid => ytBanCall(cid, 0);
+async function ytUnban(cid) {
+  const id = Y.bans.get(cid);
+  if (!id) throw new Error('Unban only works for bans made in this session. Use YouTube Studio.');
+  await ytApi('/liveChat/bans', { method: 'DELETE', query: { id } });
+  Y.bans.delete(cid);
+}
+function ytInit() {
+  if (!YT_CLIENT_ID) {
+    $('ytConnect').disabled = true;
+    ytState('Not set up. Add a Google client ID in the code to turn on YouTube chat.');
+    return;
+  }
+  const t = ls.get('yt_token'), e = +ls.get('yt_exp');
+  if (t && e > Date.now()) { Y.token = t; Y.exp = e; ytStart(); }
+  else if (t) { Y.token = t; ytNeedAuth(); }
+  else ytState('Not connected');
 }
 
 // ---------- wiring ----------
@@ -707,6 +1013,8 @@ $('reload').onclick = async () => {
   catch (e) { toast('⚠ ' + e.message); }
 };
 $('logout').onclick = () => logout('Logged out.');
+$('ytConnect').onclick = ytConnect;
+$('ytDisconnect').onclick = ytDisconnect;
 $('fs').value = ls.get('fs') || '16';
 document.documentElement.style.setProperty('--fs', $('fs').value + 'px');
 $('fs').oninput = () => {
