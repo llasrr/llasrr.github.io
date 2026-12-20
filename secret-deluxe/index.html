@@ -65,7 +65,8 @@ header{display:flex;align-items:center;gap:10px;padding:calc(env(safe-area-inset
 #sheet .row{display:flex;flex-wrap:wrap;gap:8px}
 
 #composer{display:flex;gap:8px;padding:8px 12px calc(env(safe-area-inset-bottom) + 8px);background:var(--panel);border-top:1px solid var(--line)}
-#composer input{flex:1}
+#composer input{flex:1;min-width:0}
+#clipBtn{flex:none;font-weight:700}
 
 .modal{position:fixed;inset:0;background:#000b;display:flex;align-items:center;justify-content:center;padding:20px;z-index:10}
 .modal .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px;width:100%;max-width:380px;display:flex;flex-direction:column;gap:14px}
@@ -123,6 +124,7 @@ button:disabled{opacity:.5}
   </div>
   <form id="composer" autocomplete="off">
     <input id="msgInput" placeholder="Send a message" enterkeyhint="send" autocapitalize="sentences" maxlength="500">
+    <button type="button" id="clipBtn" title="Send !clip to Twitch chat">!clip</button>
     <button class="primary" type="submit">Send</button>
   </form>
 </div>
@@ -175,6 +177,7 @@ const YT_SCOPE = 'https://www.googleapis.com/auth/youtube.force-ssl';
 // Each chat poll costs 5 YouTube quota units and the free daily quota is 10,000,
 // so don't poll faster than this.
 const YT_MIN_POLL = 10000;
+const YT_RENEW_EARLY = 10 * 60 * 1000; // start asking for a renewal this long before the token runs out
 const SCOPES = [
   'chat:read', 'chat:edit',
   'moderator:manage:banned_users',
@@ -716,7 +719,8 @@ function select(el) {
 
 // ---------- YouTube chat ----------
 const Y = { token: null, exp: 0, tc: null, gsi: null, chatId: null, page: null, timer: null, gen: 0,
-            first: true, busy: false, waitTap: false, seen: new Set(), bans: new Map() };
+            first: true, busy: false, expired: false, renewDue: false, renewing: false, renewT: null, renewTry: 0,
+            seen: new Set(), bans: new Map() };
 
 function ytState(text, cls) {
   $('ytState').textContent = text;
@@ -744,7 +748,10 @@ async function ytConnect() {
   if (Y.busy) return;
   Y.busy = true;
   setTimeout(() => { Y.busy = false; }, 15000);
-  try { await ytLoadGsi(); } catch (e) { Y.busy = false; toast('\u26a0 ' + e.message); return; }
+  Y.renewing = !!Y.token && !Y.expired;
+  if (!(window.google && google.accounts && google.accounts.oauth2)) {
+    try { await ytLoadGsi(); } catch (e) { Y.busy = false; toast('\u26a0 ' + e.message); return; }
+  }
   if (!Y.tc) {
     Y.tc = google.accounts.oauth2.initTokenClient({
       client_id: YT_CLIENT_ID,
@@ -752,11 +759,16 @@ async function ytConnect() {
       callback: r => {
         Y.busy = false;
         if (r.error) { toast('\u26a0 YouTube: ' + (r.error_description || r.error)); return; }
+        // a quiet renewal keeps the running chat; anything else starts fresh
+        const keep = Y.renewing && !Y.expired && !!Y.chatId;
         Y.token = r.access_token;
         Y.exp = Date.now() + Math.max(60, (+r.expires_in || 3600) - 120) * 1000;
+        Y.expired = false; Y.renewing = false;
         ls.set('yt_token', Y.token);
         ls.set('yt_exp', String(Y.exp));
-        ytStart();
+        ytArmRenew();
+        if (keep) { ytState('YouTube chat connected', 'ok'); toast('YouTube sign-in renewed'); }
+        else ytStart();
       },
       error_callback: e => {
         Y.busy = false;
@@ -769,23 +781,45 @@ async function ytConnect() {
 function ytDisconnect() {
   Y.gen++;
   clearTimeout(Y.timer);
+  clearTimeout(Y.renewT);
+  Y.expired = false; Y.renewDue = false;
   try { if (Y.token && window.google && google.accounts) google.accounts.oauth2.revoke(Y.token, () => {}); } catch (e) {}
   Y.token = null; Y.chatId = null; Y.page = null;
   ls.del('yt_token'); ls.del('yt_exp');
   ytState('Not connected');
   sys('YouTube disconnected');
 }
-// Google tokens last an hour. Renewing needs a tap (browsers block popups without one),
-// so wait for the next tap anywhere in the app.
+// Google tokens last an hour. Renewing opens a small Google popup, and browsers only allow that
+// right after a click or tap. So a few minutes before the token runs out the app asks for one
+// click anywhere (see the click listener at the bottom), and the chat keeps running while it renews.
+function ytArmRenew() {
+  clearTimeout(Y.renewT);
+  Y.renewDue = false;
+  const ms = Y.exp - YT_RENEW_EARLY - Date.now();
+  if (ms <= 0) { ytRenewDue(); return; }
+  Y.renewT = setTimeout(ytRenewDue, Math.min(ms, 2e9));
+}
+function ytRenewDue() {
+  if (!Y.token || Y.expired || Y.renewDue) return;
+  Y.renewDue = true;
+  ytState('YouTube sign-in runs out soon. Tap anywhere to renew it.', 'wait');
+  toast('Tap anywhere to renew YouTube sign-in');
+}
+// after the phone slept or the tab was in the background, timers may have been late
+function ytCheck() {
+  if (!YT_CLIENT_ID || !Y.token || Y.expired) return;
+  if (Date.now() > Y.exp) ytNeedAuth();
+  else if (Date.now() > Y.exp - YT_RENEW_EARLY) ytRenewDue();
+}
 function ytNeedAuth() {
   Y.gen++;
   clearTimeout(Y.timer);
-  Y.token = null; Y.chatId = null;
+  clearTimeout(Y.renewT);
+  const first = !Y.expired;
+  Y.token = null; Y.chatId = null; Y.expired = true; Y.renewDue = false;
   ls.del('yt_token'); ls.del('yt_exp');
   ytState('YouTube session expired. Tap anywhere to renew.', 'wait');
-  if (Y.waitTap) return;
-  Y.waitTap = true;
-  document.addEventListener('pointerdown', () => { Y.waitTap = false; ytConnect(); }, { once: true });
+  if (first) { sys('YouTube sign-in expired. Tap anywhere to renew it.'); toast('Tap anywhere to renew YouTube sign-in'); }
 }
 function ytFatal(e) {
   if (e.handled) return true;
@@ -861,7 +895,8 @@ async function ytPoll(gen) {
     if (Y.first) { items = items.slice(-15); Y.first = false; }
     items.forEach(ytHandle);
     wait = Math.max(YT_MIN_POLL, +d.pollingIntervalMillis || 0);
-    ytState('YouTube chat connected', 'ok');
+    if (Y.renewDue) ytState('YouTube sign-in runs out soon. Tap anywhere to renew it.', 'wait');
+    else ytState('YouTube chat connected', 'ok');
   } catch (e) {
     if (gen !== Y.gen) return;
     if (ytFatal(e)) return;
@@ -985,7 +1020,8 @@ function ytInit() {
     return;
   }
   const t = ls.get('yt_token'), e = +ls.get('yt_exp');
-  if (t && e > Date.now()) { Y.token = t; Y.exp = e; ytStart(); }
+  ytLoadGsi().catch(() => {}); // load Google's script now so the renew popup can open straight from a click
+  if (t && e > Date.now()) { Y.token = t; Y.exp = e; ytStart(); ytArmRenew(); }
   else if (t) { Y.token = t; ytNeedAuth(); }
   else ytState('Not connected');
 }
@@ -1028,20 +1064,34 @@ function applyEmoteSize() {
 }
 applyEmoteSize();
 $('es').oninput = () => { applyEmoteSize(); ls.set('es', $('es').value); };
+function sendTwitch(text) {
+  if (!S.ws || S.ws.readyState !== 1) { toast('Not connected'); return false; }
+  S.ws.send('PRIVMSG #' + S.channel + ' :' + text.replace(/[\r\n]+/g, ' '));
+  addChat({ tags: { 'display-name': S.login, color: S.myColor, badges: S.myBadges, 'user-id': S.userId }, prefix: S.login + '!' + S.login, trailing: text }, true);
+  return true;
+}
 $('composer').addEventListener('submit', e => {
   e.preventDefault();
   const inp = $('msgInput');
   const text = inp.value.trim();
   if (!text) return;
-  if (!S.ws || S.ws.readyState !== 1) { toast('Not connected'); return; }
-  S.ws.send('PRIVMSG #' + S.channel + ' :' + text.replace(/[\r\n]+/g, ' '));
-  addChat({ tags: { 'display-name': S.login, color: S.myColor, badges: S.myBadges, 'user-id': S.userId }, prefix: S.login + '!' + S.login, trailing: text }, true);
-  inp.value = '';
+  if (sendTwitch(text)) inp.value = '';
 });
+let clipAt = 0;
+$('clipBtn').onclick = () => {
+  if (Date.now() - clipAt < 4000) return; // ignore double taps
+  if (sendTwitch('!clip')) { clipAt = Date.now(); toast('Sent !clip'); }
+};
 function reviveSocket() {
   if (S.token && S.channel && (!S.ws || S.ws.readyState > 1)) { S.retry = 0; connect(); }
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) reviveSocket(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { reviveSocket(); ytCheck(); } });
+// one click or tap anywhere renews the YouTube sign-in when it is about to run out (or already has)
+document.addEventListener('click', () => {
+  if (!YT_CLIENT_ID || Y.busy) return;
+  const wait = Y.expired ? 4000 : 60000;
+  if ((Y.expired || Y.renewDue) && Date.now() - Y.renewTry > wait) { Y.renewTry = Date.now(); ytConnect(); }
+}, true);
 window.addEventListener('online', reviveSocket);
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
