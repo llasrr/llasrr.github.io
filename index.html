@@ -7,7 +7,6 @@
     <link rel="stylesheet" href="style.css">
     <link rel="icon" href="ffc04e.jpg" type="image/jpeg">
 
-    <!-- Preview shown when the link is shared (Discord, Twitter...) -->
     <meta property="og:title" content="llasrr">
     <meta property="og:description" content="the largest yunara player in master">
     <meta property="og:image" content="https://llasrr.github.io/image_20261020_214404.jpg">
@@ -15,9 +14,6 @@
 <body>
     <header>
         <h1>&nbsp;llasrr</h1>
-
-        <!-- To add a link: copy a line and change the address and the name.
-             href is the English link. data-ro (optional) is used when RO is picked. -->
         <nav>
             <a href="https://www.twitch.tv/llasrr" target="_blank">twitch</a>
             <a href="https://www.youtube.com/@realllasrr" data-ro="https://www.youtube.com/@reallllasrr" target="_blank">youtube</a>
@@ -31,7 +27,6 @@
     <img class="photo" src="image_20261020_214404.jpg" alt="llasrr">
 
     <script>
-        // The page always opens in English. The button swaps the links that have data-ro.
         const button = document.getElementById("language");
         const links = document.querySelectorAll("a[data-ro]");
         links.forEach(link => link.dataset.en = link.href);
