@@ -17,21 +17,31 @@
         <h1>&nbsp;llasrr</h1>
 
         <!-- To add a link: copy a line and change the address and the name.
-             The lines between links are added automatically by style.css. -->
+             href is the English link. data-ro (optional) is used when RO is picked. -->
         <nav>
-            <a href="https://www.twitch.tv/llasrr" target="_blank">twitch</a>
-            <a href="https://www.youtube.com/channel/UCmkYSXVdCpKIzyhSeIxEMkw" target="_blank">youtube</a>
-            <a href="https://www.twitter.com/llasrr" target="_blank">twitter</a>
             <a href="https://discord.gg/tUd4GYS6JT" target="_blank">discord</a>
-            <a href="https://streamlabs.com/llasrr/tip" target="_blank">tips</a>
+            <a href="https://www.twitter.com/llasrr" target="_blank">twitter</a>
+            <a href="https://www.youtube.com/@realllasrr" data-ro="https://www.youtube.com/@reallllasrr" target="_blank">youtube</a>
+            <a href="https://www.tiktok.com/@realllasrr" target="_blank">tiktok</a>
+            <a href="https://www.twitch.tv/llasrr" target="_blank">twitch</a>
         </nav>
-        <nav>
-            <a href="https://docs.google.com/spreadsheets/d/1lIQmGZchg6eot4G8DFKK7OopNi-8twbkGgq0VAMBwcM/edit?gid=0#gid=0" target="_blank">accounts</a>
-            <a href="https://github.com/llasrr/soloq-spam-pengu-plugins" target="_blank">plugins</a>
-            <a href="/shuffler/">shuffle</a>
-        </nav>
+        <button id="language" type="button">switch to RO</button>
     </header>
 
     <img class="photo" src="image_20261020_214404.jpg" alt="llasrr">
+
+    <script>
+        // The page always opens in English. The button swaps the links that have data-ro.
+        const button = document.getElementById("language");
+        const links = document.querySelectorAll("a[data-ro]");
+        links.forEach(link => link.dataset.en = link.href);
+
+        let romanian = false;
+        button.addEventListener("click", () => {
+            romanian = !romanian;
+            links.forEach(link => link.href = romanian ? link.dataset.ro : link.dataset.en);
+            button.textContent = romanian ? "switch to EN" : "switch to RO";
+        });
+    </script>
 </body>
 </html>
