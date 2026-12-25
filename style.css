@@ -60,7 +60,20 @@ nav a + a::before {
     object-position: right center;
 }
 
-/* nudges the second row right, so its lines sit under the ones above */
-nav + nav {
-    padding-left: 1ch;
+/* ---- RO / EN button, top right corner ---- */
+#language {
+    position: fixed;
+    top: 15px;
+    right: 15px;
+    padding: 5px;
+    background: none;
+    border: none;
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+#language:hover {
+    color: var(--link);
 }
