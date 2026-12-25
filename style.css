@@ -21,9 +21,7 @@ body {
 
 /* ---- Name and links ---- */
 header {
-    height: 80px;            /* space above the picture */
-    padding-top: 5px;
-    box-sizing: border-box;
+    padding: 5px 0 10px;     /* last number = space between links and picture */
     white-space: nowrap;
 }
 
@@ -35,7 +33,7 @@ h1 {
 }
 
 nav {
-    font-size: 13px;
+    font-size: min(16px, 3.6vw);  /* link text size: 16px, smaller on narrow phones */
     font-weight: 500;
 }
 
