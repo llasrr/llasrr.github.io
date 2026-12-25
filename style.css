@@ -59,3 +59,8 @@ nav a + a::before {
     object-fit: cover;
     object-position: right center;
 }
+
+/* nudges the second row right, so its lines sit under the ones above */
+nav + nav {
+    padding-left: 1ch;
+}
